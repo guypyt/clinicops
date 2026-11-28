@@ -7,13 +7,11 @@ import (
 	"testing"
 )
 
-func TestHealthHandler(t *testing.T) {
-	req := httptest.NewRequest(
-		http.MethodGet, "/healthz", nil,
-	)
+func TestHealthEndpoint(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	healthHandler(rec, req)
+	newRouter().ServeHTTP(rec, req)
 	result := rec.Result()
 	defer result.Body.Close()
 
@@ -25,12 +23,20 @@ func TestHealthHandler(t *testing.T) {
 		t.Errorf("Content-Type = %q, want %q", got, want)
 	}
 
-	var response map[string]string
-	if err := json.NewDecoder(result.Body).Decode(&response); err != nil {
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response JSON: %v", err)
 	}
 
-	if got, want := response["status"], "ok"; got != want {
+	rawStatus, found := response["status"]
+	if !found {
+		t.Fatal("response JSON missing status field")
+	}
+	var status string
+	if err := json.Unmarshal(rawStatus, &status); err != nil {
+		t.Fatalf("decode response status: %v", err)
+	}
+	if got, want := status, "ok"; got != want {
 		t.Errorf("response status = %q, want %q", got, want)
 	}
 }
@@ -42,7 +48,6 @@ func TestHealthRouter(t *testing.T) {
 		path       string
 		wantStatus int
 	}{
-		{method: http.MethodGet, path: "/healthz", wantStatus: http.StatusOK},
 		{method: http.MethodPost, path: "/healthz", wantStatus: http.StatusMethodNotAllowed},
 		{method: http.MethodGet, path: "/unknown", wantStatus: http.StatusNotFound},
 	}
