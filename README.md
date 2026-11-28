@@ -4,20 +4,32 @@ ClinicOps is a monorepo for a clinic operations application. The Go API currentl
 
 ## Run the API
 
-Use Go 1.27.4 or later. From the repository root, run
+Use Go 1.27.4 or later. Start the local PostgreSQL service and complete the role bootstrap below first. The API connects and pings PostgreSQL before it opens the HTTP listener.
+
+Use the runtime login `clinicops_app`. For the local TCP connection, put its password in a private PostgreSQL password file outside the repository (on Unix, `~/.pgpass` with mode `0600`). Match the host, port, database and runtime login in the URL below. The Compose bootstrap and Goose migrator use separate logins.
+
+The API reads the process environment. Compose reads the root `.env` for its own service. From the repository root, start the API with these local settings, adjusting the database name if needed.
 
 ```sh
 cd apps/api
+export DATABASE_URL='postgres://clinicops_app@127.0.0.1:5432/clinicops?sslmode=disable'
 go run ./cmd/api
 ```
 
-With the server running, check its response from a second terminal.
+| Variable | Accepted values | Default |
+| --- | --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string for the runtime role | Required |
+| `APP_ENV` | `development`, `test`, `production` | `development` |
+| `HTTP_PORT` | Integer from 1 to 65535 | `8080` |
+
+The HTTP server listens on all interfaces on the configured port. The example database URL uses loopback and disables TLS for local development. From a second terminal, check liveness and database readiness.
 
 ```sh
 curl -i http://localhost:8080/healthz
+curl -i http://localhost:8080/readyz
 ```
 
-Expect HTTP 200, a content type of `application/json`, and the body `{"status":"ok"}`. Press Ctrl+C in the server terminal to stop it.
+`/healthz` returns HTTP 200 with `{"status":"ok"}` while the API is serving. `/readyz` pings PostgreSQL with a two-second timeout and returns 200 with `{"status":"ready"}` or 503 with `{"status":"unavailable"}`. Both respond with `Content-Type: application/json`. Ctrl+C or SIGTERM stops new connections and allows active requests up to ten seconds to finish before the pool closes.
 
 ## Run PostgreSQL locally
 
