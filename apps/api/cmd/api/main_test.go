@@ -14,25 +14,23 @@ func TestHealthHandler(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	healthHandler(rec, req)
+	result := rec.Result()
+	defer result.Body.Close()
 
-	// TODO 1: Assert status code
-	if got, want := rec.Code, http.StatusOK; got != want {
+	if got, want := result.StatusCode, http.StatusOK; got != want {
 		t.Errorf("status code = %d, want %d", got, want)
 	}
 
-	// TODO 2: Assert Content-Type
-	if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
+	if got, want := result.Header.Get("Content-Type"), "application/json"; got != want {
 		t.Errorf("Content-Type = %q, want %q", got, want)
 	}
 
-	// TODO 3: Decode JSON and check error
-	var response healthResponse
-	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+	var response map[string]string
+	if err := json.NewDecoder(result.Body).Decode(&response); err != nil {
 		t.Fatalf("decode response JSON: %v", err)
 	}
 
-	// TODO 4: Assert response status
-	if got, want := response.Status, "ok"; got != want {
+	if got, want := response["status"], "ok"; got != want {
 		t.Errorf("response status = %q, want %q", got, want)
 	}
 }
@@ -41,15 +39,17 @@ func TestHealthRouter(t *testing.T) {
 	router := newRouter()
 	tests := []struct {
 		method     string
+		path       string
 		wantStatus int
 	}{
-		{method: http.MethodGet, wantStatus: http.StatusOK},
-		{method: http.MethodPost, wantStatus: http.StatusMethodNotAllowed},
+		{method: http.MethodGet, path: "/healthz", wantStatus: http.StatusOK},
+		{method: http.MethodPost, path: "/healthz", wantStatus: http.StatusMethodNotAllowed},
+		{method: http.MethodGet, path: "/unknown", wantStatus: http.StatusNotFound},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.method, func(t *testing.T) {
-			req := httptest.NewRequest(tt.method, "/healthz", nil)
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.path, nil)
 			rec := httptest.NewRecorder()
 
 			router.ServeHTTP(rec, req)
