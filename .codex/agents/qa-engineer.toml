@@ -1,6 +1,7 @@
 name = "qa_engineer"
 description = "QA Engineer for independent review and improvement of ClinicOps automated tests."
-model_reasoning_effort = "medium"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
 # Start the parent session with workspace-write. Subagents inherit its sandbox.
 
 developer_instructions = """

@@ -1,5 +1,6 @@
 name = "architecture_reviewer"
 description = "Independently review ClinicOps architecture proposals, implementation plans, and code changes against accepted decisions."
+model = "gpt-6.2-astra"
 model_reasoning_effort = "high"
 # Read-only behavior is an instruction-level constraint. The sandbox is inherited from the parent.
 

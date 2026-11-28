@@ -1,5 +1,6 @@
 name = "backend_engineer"
 description = "Backend Engineer for approved Go backend changes in the ClinicOps modular monolith."
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 # Start the parent session with workspace-write. Subagents inherit its sandbox.
 
