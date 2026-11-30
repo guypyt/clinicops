@@ -114,9 +114,20 @@ The runner creates a fresh container with temporary data storage, a random loopb
 
 ## Verify the backend
 
-Run both commands from `apps/api`.
+Run from `apps/api`. Ordinary tests need Go and local loopback access. They run without Docker, Goose, or a database.
 
 ```sh
-go test ./...
 go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
 ```
+
+Opt in to the integration suite on a trusted, isolated host. It requires the Docker CLI, a running Docker-compatible runtime with the local `postgres:18` image, and Goose v3.30.2 on `PATH`. The suite creates its own database. The production API subprocess listens on all interfaces during recovery testing.
+
+```sh
+go vet -tags=integration ./...
+go test -tags=integration -count=1 -v ./tests/integration
+go test -tags=integration -race -count=1 ./tests/integration
+```
+
+For focused runs, combined coverage, cleanup checks, and the limits of the recovery evidence, see the [backend testing strategy](docs/architecture/testing-strategy.md).
