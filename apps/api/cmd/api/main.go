@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -13,61 +12,15 @@ import (
 	"syscall"
 	"time"
 
+	"clinicops/api/internal/app"
 	"clinicops/api/internal/config"
 	"clinicops/api/internal/database"
 )
 
 const (
-	readinessPingTimeout = 2 * time.Second
-	readHeaderTimeout    = 5 * time.Second
-	shutdownTimeout      = 10 * time.Second
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 10 * time.Second
 )
-
-type statusResponse struct {
-	Status string `json:"status"`
-}
-
-type databasePinger interface {
-	Ping(ctx context.Context) error
-}
-
-func writeStatusJSON(w http.ResponseWriter, statusCode int, status string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
-	_ = json.NewEncoder(w).Encode(statusResponse{Status: status})
-}
-
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	writeStatusJSON(w, http.StatusOK, "ok")
-}
-
-func readinessHandler(db databasePinger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if db == nil {
-			writeStatusJSON(w, http.StatusServiceUnavailable, "unavailable")
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(r.Context(), readinessPingTimeout)
-		defer cancel()
-
-		if err := db.Ping(ctx); err != nil {
-			writeStatusJSON(w, http.StatusServiceUnavailable, "unavailable")
-			return
-		}
-
-		writeStatusJSON(w, http.StatusOK, "ready")
-	}
-}
-
-func newRouter(db databasePinger) *http.ServeMux {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("GET /healthz", healthHandler)
-	mux.HandleFunc("GET /readyz", readinessHandler(db))
-
-	return mux
-}
 
 func run(ctx context.Context) error {
 	cfg, err := config.Load()
@@ -87,7 +40,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	server := &http.Server{
-		Handler:           newRouter(pool),
+		Handler:           app.NewRouter(pool),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	log.Printf("starting HTTP server on %s (env=%s)", listener.Addr(), cfg.AppEnv)
