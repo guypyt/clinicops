@@ -8,6 +8,9 @@ import (
 )
 
 var (
+	ErrInvalidCredentials    = errors.New("invalid credentials")
+	ErrLoginRateLimited      = errors.New("login rate limited")
+	ErrHashCapacityExceeded  = errors.New("password hashing capacity exceeded")
 	ErrCredentialsNotFound   = errors.New("credentials not found")
 	ErrInvalidSession        = errors.New("invalid session")
 	ErrSessionTokenCollision = errors.New("session token collision")
