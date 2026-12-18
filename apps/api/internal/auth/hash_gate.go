@@ -1,6 +1,9 @@
 package auth
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // HashGate limits synchronous password work across login and provisioning.
 // Share one gate per process. Cancellation cannot interrupt a running hash.
@@ -8,8 +11,11 @@ type HashGate struct {
 	slots chan struct{}
 }
 
-func NewHashGate() *HashGate {
-	return &HashGate{slots: make(chan struct{}, 4)}
+func NewHashGate(capacity int) (*HashGate, error) {
+	if capacity < 1 || capacity > 4 {
+		return nil, errors.New("invalid password hashing capacity")
+	}
+	return &HashGate{slots: make(chan struct{}, capacity)}, nil
 }
 
 // Run admits work immediately or returns ErrHashCapacityExceeded.

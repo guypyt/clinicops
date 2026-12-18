@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"clinicops/api/internal/app"
+	"clinicops/api/internal/auth"
 	"clinicops/api/internal/config"
 	"clinicops/api/internal/database"
 )
@@ -28,11 +29,23 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	gate, err := auth.NewHashGate(cfg.AuthHashConcurrency)
+	if err != nil {
+		return err
+	}
+	accounts, ips := auth.NewLoginRateLimiter(), auth.NewIPLimiter()
 	pool, err := database.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("init database pool: %w", err)
 	}
 	defer pool.Close()
+
+	// NewService owns the pool-scoped repository and binds a new one per transaction.
+	service := auth.NewService(pool, gate, accounts, nil)
+	router, err := app.NewRouter(pool, service, cfg.CookiePolicy, cfg.AuthTrustedOrigin, ips)
+	if err != nil {
+		return fmt.Errorf("init authentication: %w", err)
+	}
 
 	addr := fmt.Sprintf(":%d", cfg.HTTPPort)
 	listener, err := net.Listen("tcp", addr)
@@ -40,7 +53,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	server := &http.Server{
-		Handler:           app.NewRouter(pool),
+		Handler:           router,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 	log.Printf("starting HTTP server on %s (env=%s)", listener.Addr(), cfg.AppEnv)

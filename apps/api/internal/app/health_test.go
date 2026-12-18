@@ -8,15 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"clinicops/api/internal/app"
 )
 
 func TestHealthEndpoint(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
-	app.NewRouter(nil).ServeHTTP(rec, req)
+	testRouter(t, nil, &routeService{}).ServeHTTP(rec, req)
 	assertStatusResponse(t, rec.Result(), http.StatusOK, "ok")
 }
 
@@ -92,7 +90,7 @@ func TestReadinessEndpoint(t *testing.T) {
 			})
 			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil)
 			rec := httptest.NewRecorder()
-			app.NewRouter(pinger).ServeHTTP(rec, req)
+			testRouter(t, pinger, &routeService{}).ServeHTTP(rec, req)
 			if !called {
 				t.Error("readiness did not ping the database")
 			}
@@ -105,6 +103,6 @@ func TestReadinessEndpointWithoutDatabase(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 
-	app.NewRouter(nil).ServeHTTP(rec, req)
+	testRouter(t, nil, &routeService{}).ServeHTTP(rec, req)
 	assertStatusResponse(t, rec.Result(), http.StatusServiceUnavailable, "unavailable")
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"clinicops/api/internal/app"
+	"clinicops/api/internal/auth"
 )
 
 func assertStatusResponse(t *testing.T, result *http.Response, wantCode int, wantStatus string) {
@@ -68,7 +69,13 @@ func TestShutdownDrainsActiveReadinessRequest(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	server := &http.Server{Handler: app.NewRouter(pinger)}
+	// Only the readiness probe is exercised by the drain test.
+	router, err := app.NewRouter(pinger, &auth.Service{}, auth.DevelopmentHTTP, "http://localhost:3000", auth.NewIPLimiter())
+	if err != nil {
+		listener.Close()
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: router}
 	draining := make(chan struct{})
 	server.RegisterOnShutdown(func() { close(draining) })
 	runCtx, stop := context.WithCancel(t.Context())

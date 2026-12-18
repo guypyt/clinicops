@@ -88,6 +88,21 @@ func checkFailure(t *testing.T, w *httptest.ResponseRecorder, status int, messag
 	}
 }
 
+func TestHandlerMe(t *testing.T) {
+	h, f := testHandler(t)
+	r := httptest.NewRequest("GET", "/auth/me", nil)
+	w := httptest.NewRecorder()
+	h.Me(w, r)
+	checkFailure(t, w, 500, "internal server error")
+	w = httptest.NewRecorder()
+	h.Me(w, r.WithContext(withPrincipal(r.Context(), Principal{42, "admin"})))
+	header := w.Result().Header
+	if f.calls != 0 || w.Code != 200 || w.Body.String() != `{"id":42,"role":"admin"}` ||
+		header.Get("Content-Type") != "application/json" || header.Get("Cache-Control") != "no-store" || len(header.Values("Set-Cookie")) != 0 {
+		t.Fatal("unexpected identity response")
+	}
+}
+
 func TestHandlerLogin(t *testing.T) {
 	h, f := testHandler(t)
 	type key struct{}

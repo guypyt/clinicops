@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"clinicops/api/internal/app"
+	"clinicops/api/internal/auth"
 )
 
 func TestProbeRoutes(t *testing.T) {
@@ -31,7 +32,11 @@ func TestProbeRoutes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pool := runtimePool(t)
-			router := app.NewRouter(pool)
+			service := auth.NewService(pool, integrationGate(t), auth.NewLoginRateLimiter(), nil)
+			router, err := app.NewRouter(pool, service, auth.DevelopmentHTTP, "http://localhost:3000", auth.NewIPLimiter())
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tt.closePool {
 				pool.Close()
 			}

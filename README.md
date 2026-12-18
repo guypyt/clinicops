@@ -1,6 +1,6 @@
 # ClinicOps
 
-ClinicOps is a monorepo for a clinic operations application. The Go API currently serves a health endpoint. See the [architecture overview](docs/architecture/overview.md) for the system design and implementation status.
+ClinicOps is a monorepo for a clinic operations application. The Go API serves health, readiness and staff authentication endpoints. See the [architecture overview](docs/architecture/overview.md) for the system design.
 
 ## Run the API
 
@@ -21,6 +21,12 @@ go run ./cmd/api
 | `DATABASE_URL` | PostgreSQL connection string for the runtime role | Required |
 | `APP_ENV` | `development`, `test`, `production` | `development` |
 | `HTTP_PORT` | Integer from 1 to 65535 | `8080` |
+| `AUTH_TRUSTED_ORIGIN` | Exact canonical browser origin without a trailing slash. Use HTTP for development and test, HTTPS for production. | `http://localhost:3000` for development and test, required in production |
+| `AUTH_HASH_CONCURRENCY` | One digit from 1 to 4 in development and test, 1 or 2 in production | 4 in development and test, 2 in production |
+
+Omit authentication variables to use defaults. Explicitly empty values fail startup. Apply the database migrations before using authentication. Send the configured `Origin` on `POST /auth/login` and `POST /auth/logout`. Login accepts a JSON object with string fields `email` and `password`. Send the session cookie on `GET /auth/me` to read the current staff ID and role.
+
+Production requires public HTTPS and uses the Secure, host-only `__Host-clinicops_session` cookie even when TLS terminates upstream. Development and test use `clinicops_session`. The login IP quota uses the direct network peer, so clients behind a proxy share the quota. Verify proxy controls and full-process memory on the deployment host. The hash concurrency limit does not guarantee a memory ceiling.
 
 The HTTP server listens on all interfaces on the configured port. The example database URL uses loopback and disables TLS for local development. From a second terminal, check liveness and database readiness.
 
