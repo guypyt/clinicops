@@ -39,7 +39,7 @@ func newAuthHTTP(t *testing.T, pool *pgxpool.Pool, policy auth.CookiePolicy, now
 		scheme = "https"
 	}
 	base := &url.URL{Scheme: scheme, Host: server.Listener.Addr().String()}
-	svc := auth.NewService(pool, auth.NewHashGate(), auth.NewLoginRateLimiter(), now)
+	svc := auth.NewService(pool, integrationGate(t), auth.NewLoginRateLimiter(), now)
 	handler, err := auth.NewHandler(svc, policy, base.String(), auth.NewIPLimiter())
 	if err != nil {
 		t.Fatal("handler construction failed")

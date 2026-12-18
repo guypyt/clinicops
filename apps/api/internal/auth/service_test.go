@@ -51,7 +51,7 @@ func newLoginFixture(t *testing.T) *loginFixture {
 		rollbackErr: pgx.ErrTxClosed,
 	}
 	f.returned = f.now.UTC().Truncate(time.Microsecond).Add(8*time.Hour + time.Microsecond)
-	f.service = NewService(f, NewHashGate(), NewLoginRateLimiter(), func() time.Time {
+	f.service = NewService(f, testGate(t, 4), NewLoginRateLimiter(), func() time.Time {
 		f.events = append(f.events, "clock")
 		return f.now
 	})
@@ -425,7 +425,7 @@ func TestServiceLoginRateLimit(t *testing.T) {
 }
 
 func TestServiceSharedHashGate(t *testing.T) {
-	gate := NewHashGate()
+	gate := testGate(t, 4)
 	release := occupyHashGate(t, gate, t.Context())
 	defer release()
 	for _, lookup := range []error{nil, pgx.ErrNoRows} {
@@ -475,7 +475,7 @@ func (db *sessionDB) Exec(_ context.Context, _ string, args ...any) (pgconn.Comm
 
 func TestServiceSessionOperations(t *testing.T) {
 	db := &sessionDB{t: t, now: time.Unix(1000, 123456789)}
-	s := NewService(db, NewHashGate(), NewLoginRateLimiter(), func() time.Time {
+	s := NewService(db, testGate(t, 4), NewLoginRateLimiter(), func() time.Time {
 		db.events = append(db.events, "clock")
 		db.now = db.now.Add(time.Second)
 		return db.now

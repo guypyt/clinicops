@@ -12,9 +12,26 @@ import (
 	"time"
 )
 
+func testGate(t testing.TB, capacity int) *HashGate {
+	t.Helper()
+	g, err := NewHashGate(capacity)
+	if err != nil || cap(g.slots) != capacity {
+		t.Fatal("incorrect gate capacity")
+	}
+	return g
+}
+
+func TestHashGateRejectsInvalidCapacity(t *testing.T) {
+	for _, n := range []int{-1, 0, 5, 1000} {
+		if gate, err := NewHashGate(n); gate != nil || err == nil {
+			t.Fatal("invalid gate capacity accepted")
+		}
+	}
+}
+
 func occupyHashGate(t *testing.T, gate *HashGate, ctx context.Context) func() {
 	t.Helper()
-	entered := make(chan struct{}, 4)
+	entered := make(chan struct{}, cap(gate.slots))
 	release := make(chan struct{})
 	var wg sync.WaitGroup
 	unblock := sync.OnceFunc(func() {
@@ -22,7 +39,7 @@ func occupyHashGate(t *testing.T, gate *HashGate, ctx context.Context) func() {
 		wg.Wait()
 	})
 	t.Cleanup(unblock)
-	for range 4 {
+	for range cap(gate.slots) {
 		wg.Go(func() {
 			err := gate.Run(ctx, func() error {
 				entered <- struct{}{}
@@ -35,47 +52,51 @@ func occupyHashGate(t *testing.T, gate *HashGate, ctx context.Context) func() {
 		})
 	}
 	timeout := time.After(5 * time.Second)
-	for range 4 {
+	for range cap(gate.slots) {
 		select {
 		case <-entered:
 		case <-timeout:
-			t.Fatal("four computations did not enter")
+			t.Fatal("gate did not fill")
 		}
 	}
 	return unblock
 }
 
 func TestHashGateCapacityAndCancellation(t *testing.T) {
-	gate := NewHashGate()
-	ctx, cancel := context.WithCancel(t.Context())
-	unblock := occupyHashGate(t, gate, ctx)
-	cancel()
-	rejected := make(chan error, 1)
-	go func() {
-		rejected <- gate.Run(t.Context(), func() error {
-			t.Error("fifth computation entered before running work finished")
-			return nil
+	for _, capacity := range []int{1, 2, 3, 4} {
+		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+			gate := testGate(t, capacity)
+			ctx, cancel := context.WithCancel(t.Context())
+			unblock := occupyHashGate(t, gate, ctx)
+			cancel()
+			rejected := make(chan error, 1)
+			go func() {
+				rejected <- gate.Run(t.Context(), func() error {
+					t.Error("extra computation entered before running work finished")
+					return nil
+				})
+			}()
+			select {
+			case err := <-rejected:
+				if err != ErrHashCapacityExceeded {
+					t.Fatal("expected immediate capacity rejection")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("extra operation waited for a slot")
+			}
+			unblock()
+			if len(gate.slots) != 0 {
+				t.Fatal("slots retained after work completed")
+			}
+			if err := gate.Run(t.Context(), func() error { return nil }); err != nil {
+				t.Fatal("gate not reusable")
+			}
 		})
-	}()
-	select {
-	case err := <-rejected:
-		if err != ErrHashCapacityExceeded {
-			t.Fatal("expected immediate capacity rejection")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("fifth operation waited for a slot")
-	}
-	unblock()
-	if len(gate.slots) != 0 {
-		t.Fatal("slots retained after work completed")
-	}
-	if err := gate.Run(t.Context(), func() error { return nil }); err != nil {
-		t.Fatal("gate not reusable")
 	}
 }
 
 func TestHashGateErrorRelease(t *testing.T) {
-	gate := NewHashGate()
+	gate := testGate(t, 4)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := gate.Run(ctx, func() error {
@@ -96,7 +117,7 @@ func TestHashGateErrorRelease(t *testing.T) {
 func BenchmarkConcurrentPasswordVerification(b *testing.B) {
 	for _, workers := range []int{1, 2, 4} {
 		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
-			gate := NewHashGate()
+			gate := testGate(b, 4)
 			var active, peak, completed atomic.Int64
 			var latency atomic.Int64
 			var ready, done sync.WaitGroup

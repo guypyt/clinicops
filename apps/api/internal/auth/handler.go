@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
-	"reflect"
 	"strings"
 )
 
@@ -24,15 +23,14 @@ type Handler struct {
 // NewHandler receives trusted startup configuration and a process-wide limiter.
 func NewHandler(service LoginService, cookies CookiePolicy, origin string, limiter *IPLimiter) (*Handler, error) {
 	trusted, ok := ParseTrustedOrigin(origin, cookies)
-	svc := reflect.ValueOf(service)
-	if !ok || service == nil || (svc.Kind() == reflect.Pointer && svc.IsNil()) ||
+	if !ok || nilDependency(service) ||
 		limiter == nil || limiter.now == nil || limiter.peers == nil {
 		return nil, errors.New("invalid authentication handler configuration")
 	}
 	return &Handler{service: service, cookies: cookies, origin: trusted, limiter: limiter}, nil
 }
 
-type loginResponse struct {
+type identityResponse struct {
 	ID   int64  `json:"id"`
 	Role string `json:"role"`
 }
@@ -102,14 +100,24 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	p := result.Principal
 	year := result.ExpiresAt.UTC().Year()
-	if _, err := HashSessionToken(result.Token); err != nil || p.StaffID <= 0 ||
-		(p.Role != "staff" && p.Role != "admin") || year < 1601 || year > 9999 {
+	if _, err := HashSessionToken(result.Token); err != nil || !p.valid() || year < 1601 || year > 9999 {
 		reject(w, http.StatusInternalServerError)
 		return
 	}
-	response := loginResponse{ID: p.StaffID, Role: p.Role}
+	response := identityResponse{ID: p.StaffID, Role: p.Role}
 	h.cookies.issue(w, result)
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Me returns the identity already validated by RequireAuth.
+func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, ok := PrincipalFromContext(r.Context())
+	if !ok || !p.valid() {
+		reject(w, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, identityResponse{ID: p.StaffID, Role: p.Role})
 }
 
 // Logout handles POST /auth/logout without requiring a live session.

@@ -21,6 +21,15 @@ import (
 
 const servicePassword = " Synthetic service password\t"
 
+func integrationGate(t *testing.T) *auth.HashGate {
+	t.Helper()
+	gate, err := auth.NewHashGate(4)
+	if err != nil {
+		t.Fatal("could not create hash gate")
+	}
+	return gate
+}
+
 func servicePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := runtimePool(t)
@@ -76,7 +85,7 @@ func TestAuthServiceLifecycle(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
 	now := authTime.Add(999 * time.Nanosecond)
-	s := auth.NewService(pool, auth.NewHashGate(), auth.NewLoginRateLimiter(), func() time.Time { return now })
+	s := auth.NewService(pool, integrationGate(t), auth.NewLoginRateLimiter(), func() time.Time { return now })
 	ctx := operationContext(t)
 	result, err := s.Login(ctx, " "+strings.ToUpper(email)+" ", servicePassword)
 	if err != nil || result.Principal.Role != "staff" {
@@ -148,7 +157,7 @@ func TestAuthServiceRejections(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
 	inactive, disabled := serviceStaff(t, pool, false)
-	s := auth.NewService(pool, auth.NewHashGate(), auth.NewLoginRateLimiter(), nil)
+	s := auth.NewService(pool, integrationGate(t), auth.NewLoginRateLimiter(), nil)
 	for _, tc := range []struct{ email, password string }{
 		{email, "wrong"}, {disabled, servicePassword}, {"absent@example.invalid", servicePassword},
 	} {
@@ -169,7 +178,7 @@ func TestAuthServiceRejections(t *testing.T) {
 		t.Fatal("could not prepare isolated unavailable pool")
 	}
 	t.Cleanup(unavailable.Close)
-	s = auth.NewService(unavailable, auth.NewHashGate(), auth.NewLoginRateLimiter(), nil)
+	s = auth.NewService(unavailable, integrationGate(t), auth.NewLoginRateLimiter(), nil)
 	result, err := s.Login(operationContext(t), email, servicePassword)
 	if err != auth.ErrAuthUnavailable || result != (auth.LoginResult{}) {
 		t.Fatal("infrastructure failure misclassified")
@@ -179,7 +188,7 @@ func TestAuthServiceRejections(t *testing.T) {
 func TestAuthServiceTokenCollision(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
-	s := auth.NewService(pool, auth.NewHashGate(), auth.NewLoginRateLimiter(), nil)
+	s := auth.NewService(pool, integrationGate(t), auth.NewLoginRateLimiter(), nil)
 	// This sequential test resets Go's test-only random stream after pool
 	// setup. Both logins exercise the real token generator and unique index.
 	cryptotest.SetGlobalRandom(t, uint64(id))
@@ -209,7 +218,7 @@ func (p rollbackPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, 
 func TestAuthServiceRollback(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
-	s := auth.NewService(rollbackPool{pool}, auth.NewHashGate(), auth.NewLoginRateLimiter(), nil)
+	s := auth.NewService(rollbackPool{pool}, integrationGate(t), auth.NewLoginRateLimiter(), nil)
 	result, err := s.Login(operationContext(t), email, servicePassword)
 	if err != auth.ErrAuthPersistence || result != (auth.LoginResult{}) {
 		t.Fatal("commit-confirmed rollback returned unexpected login outcome")
@@ -239,7 +248,7 @@ type loginOutcome struct {
 func startLogin(t *testing.T, ctx context.Context, pool *pgxpool.Pool, email string, now func() time.Time) (uint32, <-chan loginOutcome) {
 	t.Helper()
 	db := loginPool{Pool: pool, started: make(chan uint32, 1)}
-	service := auth.NewService(db, auth.NewHashGate(), auth.NewLoginRateLimiter(), now)
+	service := auth.NewService(db, integrationGate(t), auth.NewLoginRateLimiter(), now)
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan loginOutcome, 1)
 	var wg sync.WaitGroup

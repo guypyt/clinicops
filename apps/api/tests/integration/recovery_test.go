@@ -43,7 +43,9 @@ func (l *apiLog) milestone() string {
 	case strings.Contains(log, "shutting down HTTP server gracefully"):
 		return "graceful shutdown"
 	case strings.Contains(log, "starting HTTP server on [::]:"+l.port+" (env=test)\n"),
-		strings.Contains(log, "starting HTTP server on 0.0.0.0:"+l.port+" (env=test)\n"):
+		strings.Contains(log, "starting HTTP server on 0.0.0.0:"+l.port+" (env=test)\n"),
+		strings.Contains(log, "starting HTTP server on [::]:"+l.port+" (env=production)\n"),
+		strings.Contains(log, "starting HTTP server on 0.0.0.0:"+l.port+" (env=production)\n"):
 		return "listener bound"
 	case strings.Contains(log, "listen on :"+l.port+":"):
 		return "listener bind failed"
@@ -173,6 +175,11 @@ func buildAPI(t *testing.T) string {
 
 func startAPI(t *testing.T, binary, address string) *apiChild {
 	t.Helper()
+	return startConfiguredAPI(t, binary, address, "test", "http://localhost:3000", "4")
+}
+
+func startConfiguredAPI(t *testing.T, binary, address, environment, origin, capacity string) *apiChild {
+	t.Helper()
 	_, port, err := net.SplitHostPort(address)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +189,8 @@ func startAPI(t *testing.T, binary, address string) *apiChild {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary)
-	cmd.Env = []string{"APP_ENV=test", "HTTP_PORT=" + port, "DATABASE_URL=" + dsn + "&application_name=clinicops_recovery_api"}
+	cmd.Env = []string{"APP_ENV=" + environment, "HTTP_PORT=" + port, "DATABASE_URL=" + dsn + "&application_name=clinicops_recovery_api",
+		"AUTH_TRUSTED_ORIGIN=" + origin, "AUTH_HASH_CONCURRENCY=" + capacity}
 	return startChild(t, cmd, port)
 }
 
