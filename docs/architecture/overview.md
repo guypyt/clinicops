@@ -8,16 +8,19 @@ The `clinicops/api` module lives in `apps/api`.
 
 | Package | Current responsibility |
 | --- | --- |
-| `cmd/api` | Loads configuration, owns the PostgreSQL pool, and passes it to `app.NewRouter`. Creates the listener on the configured port (8080 by default), serves HTTP, and drains active requests during graceful shutdown. The shutdown test lives here. |
-| `internal/app` | Owns the standard-library HTTP router and both probe handlers. The executable and tests within the API module can import `app.NewRouter` to construct the same mux. Endpoint and routing tests live here. |
-| `internal/config` | Reads and validates the environment, HTTP port, and database connection settings. |
+| `cmd/api` | Loads configuration, owns the PostgreSQL pool, constructs the shared Hash Gate, rate limiters and authentication service, and supplies dependencies to `app.NewRouter`. Owns the HTTP listener (port 8080 by default) and graceful shutdown. |
+| `internal/app` | Builds the standard-library mux, registers auth handlers and middleware with the same service and cookie policy, and handles both public probes. |
+| `internal/auth` | Owns login, logout, protected identity lookup, credential handling, admission controls and transaction-aware repositories. |
+| `internal/config` | Validates environment, HTTP port, database URL presence, trusted origin and hash concurrency. Selects the cookie profile from the environment. |
 | `internal/database` | Configures and creates a pgx connection pool and verifies connectivity at startup. |
 
 `GET /healthz` reports that the HTTP process can respond. `GET /readyz` pings the database with the request context and a two-second timeout. It returns HTTP 200 on success and 503 when the database is unavailable. [Health and readiness handlers](../../apps/api/internal/app/health.go)
 
+`POST /auth/login` and `POST /auth/logout` require the configured Origin. Logout accepts missing or expired credentials. `GET /auth/me` requires session validation and reads the resulting request-scoped Principal. The service uses a shared repository for independent statements and a transaction-scoped repository for the staff lock and session insert. [Authentication architecture](authentication.md) · [ADR-003 — Authentication](../adr/003-authentication.md)
+
 The repository provides a local PostgreSQL 18 service through Docker Compose. It listens on `127.0.0.1:5432`, keeps data in the `postgres_data` volume and uses `pg_isready` for its health check. Goose migrations 1–3 define the six MVP tables. [Compose configuration](../../compose.yaml) · [Local setup](../../README.md#run-postgresql-locally) · [Database design](database-design.md)
 
-## Accepted policies for future modules
+## Domain boundaries
 
 Add business packages by domain as workflows are implemented. Within each domain, handlers own HTTP transport, services enforce business rules and authorization and set transaction boundaries, and repositories own SQL and data mapping. PostgreSQL constraints protect stored data. Infrastructure probes may call a narrow dependency directly.
 
@@ -25,8 +28,8 @@ Wire dependencies with constructors and use small, consumer-owned interfaces whe
 
 ## Deferred work
 
-- Patient and doctor management, appointment scheduling, staff authentication and sessions, and notification delivery are future application features. The schema provides a foundation for the first persisted workflows. Notifications will use a transactional outbox when delivery is implemented.
-- Implement transaction-aware repositories with the first workflow that needs them. The database design describes the required atomic writes, including an appointment change and its audit event. [Database design](database-design.md#state-changes-and-transaction-boundaries)
+- Staff Management, RBAC, patient and doctor management, appointment scheduling and notification delivery remain future work. Notifications will use a transactional outbox when delivery is implemented.
+- Future workflows must keep related writes atomic. See [staff deactivation and session revocation](authentication.md#future-staff-management-contract) and [appointment changes and audit events](database-design.md#state-changes-and-transaction-boundaries).
 - Add the Next.js frontend under `apps/web` with the first frontend feature. Use TypeScript and Redux Toolkit.
 
 Record future architecture decisions and their rationale under `docs/adr` as they arise.
