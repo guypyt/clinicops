@@ -170,14 +170,18 @@ func TestMiddlewareConcurrentIdentities(t *testing.T) {
 	for i := range n {
 		raw := [32]byte{byte(i)}
 		token := base64.RawURLEncoding.EncodeToString(raw[:])
-		identities[token] = Principal{int64(i + 1), "staff"}
+		role := "staff"
+		if i%2 == 0 {
+			role = "admin"
+		}
+		identities[token] = Principal{StaffID: int64(i + 1), Role: role}
 	}
 	if len(identities) != n {
 		t.Fatal("duplicate fixture")
 	}
 	m, err := NewMiddleware(validateFunc(func(ctx context.Context, token string) (Principal, error) {
 		p := identities[token]
-		if ctx.Value(marker{}) != p.StaffID {
+		if ctx.Value(marker{}) != p {
 			t.Error("validator received wrong context")
 		}
 		return p, nil
@@ -198,19 +202,26 @@ func TestMiddlewareConcurrentIdentities(t *testing.T) {
 			t.Error("barrier timed out")
 			return
 		}
-		p, ok := PrincipalFromContext(r.Context())
-		if d, exists := r.Context().Deadline(); !exists || d != deadline || !ok || p.StaffID != r.Context().Value(marker{}) || p.Role != "staff" {
-			t.Error("cross-request identity or lost context")
+		if d, exists := r.Context().Deadline(); !exists || d != deadline {
+			t.Error("lost request deadline")
+		}
+		want, marked := r.Context().Value(marker{}).(Principal)
+		if got, ok := PrincipalFromContext(r.Context()); !marked || !ok || got != want {
+			t.Error("wrong request principal or lost context")
 		}
 		w.WriteHeader(204)
 	}))
 	var wg sync.WaitGroup
-	for token, p := range identities {
+	for token, want := range identities {
 		wg.Go(func() {
-			r := protectedRequest(context.WithValue(ctx, marker{}, p.StaffID))
+			r := protectedRequest(context.WithValue(ctx, marker{}, want))
 			r.Header.Set("Cookie", productionName+"="+token)
 			r.Header.Set("X-Staff-ID", "999")
-			r.Header.Set("X-Role", "admin")
+			spoofedRole := "admin"
+			if want.Role == "admin" {
+				spoofedRole = "staff"
+			}
+			r.Header.Set("X-Role", spoofedRole)
 			w := httptest.NewRecorder()
 			next.ServeHTTP(w, r)
 			if _, ok := PrincipalFromContext(r.Context()); ok || w.Code != 204 || w.Result().Header.Get("Cache-Control") != "no-store" || len(w.Result().Header.Values("Set-Cookie")) != 0 {
