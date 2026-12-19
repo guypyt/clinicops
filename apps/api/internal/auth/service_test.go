@@ -395,6 +395,26 @@ func TestServiceCancellation(t *testing.T) {
 	f.checkEvents("lookup", "verify")
 }
 
+func TestServiceCancellationBeforeDummyVerification(t *testing.T) {
+	f := newLoginFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	verify := f.service.verify
+	f.service.verify = func(p, h string) (bool, error) {
+		if h != f.record.PasswordHash {
+			t.Fatal("started dummy verification after cancellation")
+		}
+		verify(p, h)
+		cancel()
+		return false, ErrInvalidPasswordHash
+	}
+	requireLoginError(t, f.service, ctx, "user", "p", context.Canceled)
+	f.checkEvents("lookup", "verify")
+	if f.diagnostics.String() != "auth: invalid stored password hash\n" {
+		t.Fatal("expected only the safe corruption diagnostic")
+	}
+}
+
 func TestServiceLoginRateLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

@@ -5,6 +5,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -125,9 +126,9 @@ func (a authApplication) me(t *testing.T, cookie string, status int, body string
 	t.Logf("API PID %d, GET /auth/me HTTP %d", a.child.cmd.Process.Pid, status)
 }
 
-func (a authApplication) login(t *testing.T, pool *pgxpool.Pool, id int64, email string) (string, [32]byte, time.Time) {
+func (a authApplication) login(t *testing.T, pool *pgxpool.Pool, id int64, email, priorCookie string, wantSessions int) (string, [32]byte, time.Time) {
 	t.Helper()
-	resp := a.request(t, "POST", "/auth/login", a.origin, loginJSON(email, servicePassword), "", 200, identityJSON(id, "staff"))
+	resp := a.request(t, "POST", "/auth/login", a.origin, loginJSON(email, servicePassword), priorCookie, 200, identityJSON(id, "staff"))
 	cookies := resp.Cookies()
 	if len(cookies) != 1 || len(resp.Header.Values("Set-Cookie")) != 1 {
 		t.Fatal("expected one cookie")
@@ -143,8 +144,10 @@ func (a authApplication) login(t *testing.T, pool *pgxpool.Pool, id int64, email
 	}
 	var stored []byte
 	var created, expires time.Time
-	requireSessionCount(t, pool, id, 1)
-	err = pool.QueryRow(operationContext(t), "SELECT token_hash,created_at,expires_at FROM sessions WHERE staff_id=$1 AND revoked_at IS NULL", id).Scan(&stored, &created, &expires)
+	requireSessionCount(t, pool, id, wantSessions)
+	err = pool.QueryRow(operationContext(t), `SELECT token_hash, created_at, expires_at FROM sessions
+		WHERE staff_id=$1 AND token_hash=$2 AND revoked_at IS NULL AND ip_address IS NULL AND user_agent IS NULL`,
+		id, digest[:]).Scan(&stored, &created, &expires)
 	if err != nil || !bytes.Equal(stored, digest[:]) || expires.Sub(created) != 8*time.Hour || !c.Expires.Equal(expires.Truncate(time.Second)) {
 		t.Fatal("unexpected stored digest or expiry")
 	}
@@ -159,7 +162,7 @@ func TestAuthApplicationLifecycle(t *testing.T) {
 	a.me(t, "", 401, invalidSessionBody)
 	a.request(t, "POST", "/auth/login", "https://other.invalid", loginJSON(email, servicePassword), "", 403, `{"error":"forbidden"}`)
 	requireSessionCount(t, pool, id, 0)
-	cookie, digest, expires := a.login(t, pool, id, email)
+	cookie, digest, expires := a.login(t, pool, id, email, "", 1)
 	a.me(t, cookie, 200, identityJSON(id, "staff"))
 	setState := func(role string, active bool) {
 		t.Helper()
@@ -209,14 +212,33 @@ func TestAuthApplicationLifecycle(t *testing.T) {
 		t.Fatal("expired session fixture failed")
 	}
 	a.me(t, a.cookieName+"="+expired, 401, invalidSessionBody)
+
+	// Exercise the diagnostic path as well as successful login, validation and
+	// logout. Wait for both output streams to drain before inspecting the log.
+	corrupt, badEmail := authStaff(t, pool, true)
+	a.request(t, "POST", "/auth/login", a.origin, loginJSON(badEmail, servicePassword), "", 401, `{"error":"invalid credentials"}`)
+	requireSessionCount(t, pool, corrupt, 0)
 	a.shutdown(t)
+	output := string(a.child.log.data)
+	if len(output) >= 4096 || !strings.Contains(output, "auth: invalid stored password hash\n") {
+		t.Fatal("API diagnostic missing or capture potentially truncated")
+	}
+	for _, secret := range []string{
+		email, badEmail, strings.TrimSpace(servicePassword), "fixture-hash", "$argon2id$", suite.appPassword,
+		strings.TrimPrefix(cookie, a.cookieName+"="), unknown, expired, fmt.Sprintf("%x", digest),
+		base64.RawURLEncoding.EncodeToString(digest[:]), base64.RawStdEncoding.EncodeToString(digest[:]),
+	} {
+		if strings.Contains(output, secret) {
+			t.Fatal("credential material in API output")
+		}
+	}
 }
 
 func TestAuthApplicationRecovery(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
 	a := runAuthApplication(t, true)
-	cookie, _, _ := a.login(t, pool, id, email)
+	cookie, _, _ := a.login(t, pool, id, email, "", 1)
 	a.me(t, strings.Replace(cookie, a.cookieName, "clinicops_session", 1), 401, invalidSessionBody)
 	a.me(t, cookie, 200, identityJSON(id, "staff"))
 	suite.registerRestoration(t)

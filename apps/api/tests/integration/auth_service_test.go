@@ -293,9 +293,15 @@ func observeBlocker(t *testing.T, ctx context.Context, pool *pgxpool.Pool, holde
 	}
 }
 
+// Test-only stand-in for the future Staff command. The caller owns the
+// transaction and must already hold the staff lock through commit or rollback.
 func deactivateFixture(ctx context.Context, tx pgx.Tx, id int64, at time.Time) (int64, error) {
-	if _, err := tx.Exec(ctx, "UPDATE staff SET is_active = false, updated_at = $2 WHERE id = $1", id, at); err != nil {
+	var active bool
+	if err := tx.QueryRow(ctx, "UPDATE staff SET is_active = false, updated_at = $2 WHERE id = $1 RETURNING is_active", id, at).Scan(&active); err != nil {
 		return 0, err
+	}
+	if active {
+		return 0, errors.New("fixture did not deactivate staff")
 	}
 	return auth.NewRepository(tx).RevokeStaffSessions(ctx, id, at)
 }
@@ -305,6 +311,10 @@ func TestAuthServiceConcurrency(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			pool := servicePool(t)
 			id, email := serviceStaff(t, pool, true)
+			var existing [][32]byte
+			if scenario == "deactivation first" {
+				existing = existingSessions(t, pool, id)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			holder := authTx(t, pool)
@@ -327,7 +337,7 @@ func TestAuthServiceConcurrency(t *testing.T) {
 			clock.Store(after.UnixMicro())
 			switch scenario {
 			case "deactivation first":
-				if n, err := deactivateFixture(ctx, holder, id, after); err != nil || n != 0 {
+				if n, err := deactivateFixture(ctx, holder, id, after); err != nil || n != int64(len(existing)) {
 					t.Fatal("deactivation fixture failed")
 				}
 			case "changed password":
@@ -354,8 +364,14 @@ func TestAuthServiceConcurrency(t *testing.T) {
 			if out.err != auth.ErrInvalidCredentials || out.result != (auth.LoginResult{}) || calls.Load() != 0 {
 				t.Fatal("failed to reject changed staff before sampling clock")
 			}
-			requireSessionCount(t, pool, id, 0)
-			t.Log("login rejected before clock sampling, zero persisted sessions")
+			requireSessionCount(t, pool, id, len(existing))
+			if scenario == "deactivation first" {
+				requireStaffState(t, pool, id, false)
+				for _, hash := range existing {
+					requireRevocation(t, pool, hash, after)
+				}
+			}
+			t.Logf("login rejected before clock sampling, no new session, %d preexisting revoked", len(existing))
 		})
 	}
 	t.Run("login locks first with earlier deactivation transaction", testLoginLocksFirst)
@@ -364,6 +380,7 @@ func TestAuthServiceConcurrency(t *testing.T) {
 func testLoginLocksFirst(t *testing.T) {
 	pool := servicePool(t)
 	id, email := serviceStaff(t, pool, true)
+	existing := existingSessions(t, pool, id)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	// The deactivation transaction starts first at logical time authTime.
@@ -415,14 +432,17 @@ func testLoginLocksFirst(t *testing.T) {
 	close(resume)
 	out := <-login
 	wg.Wait()
-	if out.err != nil || out.result.Principal.StaffID != id || deactivationErr != nil || count != 1 || !revoked.Equal(created.Add(time.Microsecond)) {
-		t.Fatal("expected issuance followed by one successful revocation")
+	if out.err != nil || out.result.Principal.StaffID != id || deactivationErr != nil || count != int64(len(existing)+1) || !revoked.Equal(created.Add(time.Microsecond)) {
+		t.Fatal("expected issuance followed by revocation of all sessions")
 	}
 	hash, err := auth.HashSessionToken(out.result.Token)
 	if err != nil {
 		t.Fatal("invalid committed token")
 	}
-	requireSessionCount(t, pool, id, 1)
+	requireSessionCount(t, pool, id, len(existing)+1)
+	for _, prior := range existing {
+		requireRevocation(t, pool, prior, revoked)
+	}
 	requireRevocation(t, pool, hash, revoked)
 	var stored time.Time
 	var active bool
@@ -431,5 +451,5 @@ func testLoginLocksFirst(t *testing.T) {
 	if err != nil || !stored.Equal(created) || active || !out.result.ExpiresAt.Equal(created.Add(8*time.Hour)) {
 		t.Fatal("unexpected final staff or session state")
 	}
-	t.Log("earlier deactivation transaction acquired lock second, staff inactive, one session revoked 1µs after creation")
+	t.Logf("earlier deactivation transaction acquired lock second, staff inactive, %d sessions revoked 1µs after login", count)
 }
