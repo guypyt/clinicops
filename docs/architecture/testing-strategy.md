@@ -1,6 +1,6 @@
 # Backend testing strategy
 
-ClinicOps tests each failure at the smallest boundary that can show its effect. A canceled request needs a handler and a controllable pinger. A rejected password needs PostgreSQL authentication. Recovery after a database outage needs a real server, its existing pool, and the same database coming back online. These boundaries follow the division between the HTTP application and the executable. [Backend structure decision](../adr/002-backend-structure.md)
+ClinicOps tests each failure at the smallest boundary that can show its effect. A canceled readiness request needs a handler and a controllable pinger. A password mismatch can be checked locally. A rejected database login needs PostgreSQL. Recovery after an outage needs a real server, its existing pool and the same database coming back online. [Backend structure decision](../adr/002-backend-structure.md)
 
 ## Running the tests
 
@@ -16,8 +16,8 @@ Integration tests use the `integration` build tag and run sequentially. Use a tr
 
 ```sh
 go vet -tags=integration ./...
-go test -tags=integration -count=1 -v ./tests/integration
-go test -tags=integration -race -count=1 ./tests/integration
+go test -tags=integration -count=1 ./...
+go test -tags=integration -race -count=1 ./...
 ```
 
 Use an exact test name to investigate one boundary. Each tagged invocation provisions and cleans up its own suite database, including focused runs.
@@ -26,24 +26,35 @@ Use an exact test name to investigate one boundary. Each tagged invocation provi
 go test -count=1 -run '^TestNewPoolInputValidation$' ./internal/database
 go test -tags=integration -count=1 -v -run '^TestAPIPortConflict$' ./tests/integration
 go test -tags=integration -count=1 -v -run '^TestProductionAPIDatabaseRecovery$' ./tests/integration
+go test -race -count=10 -run '^TestMiddlewareConcurrentIdentities$' ./internal/auth
+go test -run '^$' -fuzz '^FuzzHashSessionToken$' -fuzztime=10s -parallel=2 ./internal/auth
+go test -tags=integration -count=1 -v -run '^TestAuth' ./tests/integration
+go test -tags=integration -count=5 -v \
+  -run '^TestAuth(RepositoryStaffLockProtocol|ServiceConcurrency)$' ./tests/integration
 ```
 
-Collect one profile across both test packages for combined statement coverage. The two percentages printed by `go test` describe the packages' separate contributions. The total from `go tool cover` counts each covered statement once.
+For combined statement coverage, collect unit and tagged integration execution in one profile per target. Use the total from `go tool cover` for that target. Keep measurements, benchmark results and run-specific diagnostics in the pull request.
 
 ```sh
-profile=$(mktemp)
-go test -tags=integration -count=1 -coverpkg=./internal/database \
-  -coverprofile="$profile" ./internal/database ./tests/integration
-go tool cover -func="$profile"
+(
+  set -e
+  profile=$(mktemp)
+  trap 'rm -f "$profile"' EXIT
+  for target in ./internal/auth ./internal/database; do
+    go test -tags=integration -count=1 -coverpkg="$target" \
+      -coverprofile="$profile" "$target" ./tests/integration
+    go tool cover -func="$profile"
+  done
+)
 ```
 
 ## Boundaries and inventory
 
-Use Go's standard library first. Handler contract tests exercise the production mux with `httptest.NewRecorder`. Open a network listener when connection ownership, request draining, or cross-process behavior is under test. The integration suite invokes the Docker CLI through `os/exec`, which gives the harness the exact container ID and direct control over create, start, stop, and removal. Compose owns the development database. The suite uses neither the Compose project nor a Testcontainers dependency.
+Use Go's standard library first. Handler unit tests call the transport directly and router tests exercise the production mux with `httptest.NewRecorder`. Open a network listener for wire behavior, connection ownership, request draining or cross-process checks. The suite invokes the Docker CLI through `os/exec` to control its own container by exact ID. Compose owns the development database.
 
 | Ordinary Go tests | Evidence |
 | --- | --- |
-| `TestLoad` | Configuration defaults, port limits, allowed environments, and required database URL. |
+| `TestLoad`, `TestAuthConfig` | Configuration defaults, port limits, environment, required database URL, cookie policy, trusted origin and environment-specific hash capacity. |
 | `TestNewPoolInputValidation` | A nil context and malformed URL return a nil pool and a sanitized validation error before a database connection is needed. |
 | `TestHealthEndpoint`, `TestReadinessEndpoint`, `TestReadinessEndpointWithoutDatabase` | JSON liveness, successful and failed pings, propagation of cancellation, presence of a ping deadline, and 503 for a missing database. |
 | `TestHealthRouter` | Unsupported POST requests return 405 and an unknown route returns 404. |
@@ -61,13 +72,37 @@ Use Go's standard library first. Handler contract tests exercise the production 
 | `TestStopRejectsOwnershipMismatch`, `TestCleanupFailureExitCode` | A resolvable partial ID and a wrong label each prevent a stop. A refused removal changes a successful exit code to failure through the same deferred function used by the suite. |
 | `TestAPIPortConflict` | An occupied API port must cause a bind failure or rejection of the decoy's valid HTTP 200 before outage injection. |
 
-The separate migration runner checks schema, constraints, effective privileges and migration rollback/reapplication in a disposable database. Future end-to-end tests belong at the user-workflow boundary once a frontend and business operations exist. Current subprocess coverage ends at the API probes. [Migration checks](../../README.md#verify-migrations-in-isolation)
+The separate migration runner checks schema, constraints, effective privileges and migration rollback/reapplication in a disposable database. Browser workflow tests remain deferred. [Migration checks](../../README.md#verify-migrations-in-isolation)
+
+## Authentication evidence
+
+Use synthetic accounts and compare HTTP outcomes with committed rows when both matter. The [authentication architecture](authentication.md) defines the runtime contract.
+
+| Ordinary tests | What the assertions distinguish |
+| --- | --- |
+| [Password](../../apps/api/internal/auth/password_test.go) and [token](../../apps/api/internal/auth/token_test.go) | Independent Node.js/OpenSSL Argon2id and Python Base64URL/SHA-256 vectors, fresh salts and tokens, byte boundaries, malformed PHC and canonical encoding. `FuzzHashSessionToken` checks strict round trips and digest correctness or a safe error and zero digest. |
+| [Service](../../apps/api/internal/auth/service_test.go) and [repository errors](../../apps/api/internal/auth/repository_test.go) | Generic rejection, dummy checks, transaction ordering, stale credentials, cancellation, ambiguous commits, cleanup and safe error classification. Controlled failures exercise paths difficult to reproduce over a network. |
+| [Hash Gate](../../apps/api/internal/auth/hash_gate_test.go), [login quotas](../../apps/api/internal/auth/rate_limit_test.go) and [IP quotas](../../apps/api/internal/auth/ip_limit_test.go) | Concurrent admission, slot retention during canceled work, exact reset boundaries, tracker capacity and independent keys. |
+| [Handlers](../../apps/api/internal/auth/handler_test.go), [cookies](../../apps/api/internal/auth/cookie_test.go), [Origin](../../apps/api/internal/auth/csrf_test.go) and [router](../../apps/api/internal/app/router_test.go) | Strict bounded JSON, safe errors, no-store, cookie scope and ambiguity, exact Origin and method checks before downstream calls. |
+| [Middleware](../../apps/api/internal/auth/middleware_test.go) and [Principal](../../apps/api/internal/auth/principal_test.go) | Failed validation stops dispatch. `TestMiddlewareConcurrentIdentities` synchronizes distinct staff IDs with mixed `admin` and `staff` roles and compares the full Principal to each request's independent context marker despite conflicting identity headers. |
+
+| Tagged tests | Evidence and boundary |
+| --- | --- |
+| [Repository](../../apps/api/tests/integration/auth_repository_test.go) | Real SQL, binary digests, error mapping, visibility across commit and rollback, idempotent revocation and validation one microsecond before, at and after expiry. |
+| [Service](../../apps/api/tests/integration/auth_service_test.go) | Real hashing, exact lifetime, generic rejection with no session, a forced unique collision and a server rollback at commit. Concurrent login rechecks activity and password changes and samples time after the lock. |
+| [HTTP handlers](../../apps/api/tests/integration/auth_handler_test.go) | HTTP and TLS test servers with cookie jars exercise the real service, persisted expiry, repeated logout, generic credential errors and unavailable storage. A failed logout retains the cookie. |
+| [API executable](../../apps/api/tests/integration/auth_application_test.go) | `TestAuthApplicationLifecycle` checks login, digest storage, current role, inactivity, unchanged expiry, replay rejection and selected secrets absent from captured diagnostics. `TestAuthApplicationInvalidStartup` checks invalid production settings before database initialization. `TestAuthApplicationRecovery` checks production cookie attributes and the same session across an outage. |
+| [Security regressions](../../apps/api/tests/integration/auth_security_test.go) | Fresh sessions despite a presented cookie, duplicate logout rejection, atomic visibility, bulk revocation including expired sessions, prior timestamps, unaffected staff, reactivation and fresh login. A timestamp constraint failure forces rollback of the staff change and revocations. |
+
+`TestAuthRepositoryStaffLockProtocol` exercises the repository protocol. `TestAuthServiceConcurrency` runs the login service against a test-only deactivation transaction. Both use independent PostgreSQL transactions and bounded checks of the expected blocker PID through `pg_blocking_pids()`. Verify the resulting rows in both orders. Login first permits insertion followed by revocation. Deactivation first prevents a new session. Repeated runs can expose instability without proving all interleavings safe.
+
+The status-only toggle in the API lifecycle test isolates the active-account predicate. `TestAuthApplicationAtomicDeactivation` uses real API login and validation with test-only staff mutations. `TestAuthDeactivationRollback` inspects persisted state after an explicit rollback. Production Staff Management and RBAC still require their own tests.
 
 ## Database ownership
 
 `TestMain` provisions one PostgreSQL 18 container per suite invocation. It generates a unique name and ownership label, separate random passwords, and a database with the suite name. It selects a dynamic loopback port and pins it in the container configuration across restarts. The harness checks Docker's actual mapping and requires authenticated TCP connectivity through it. The image's anonymous data volume belongs to the disposable container. [Suite harness](../../apps/api/tests/integration/harness_test.go)
 
-Setup runs the existing role bootstrap through `psql` to preserve its meta-commands. Goose applies the existing SQL as `clinicops_migrator`, and the harness checks versions 0 through 3. Runtime pools use `clinicops_app`. Setup clears inherited PostgreSQL, Goose and `DATABASE_URL` settings, and Goose runs with `-env=none`. The child receives an explicit test environment, port and suite DSN. Setup failures fail the suite. [Role bootstrap](../../apps/api/db/bootstrap_roles.sql) · [Migrations](../../apps/api/migrations)
+Setup runs the existing role bootstrap through `psql` to preserve its meta-commands. Goose applies the existing SQL as `clinicops_migrator`, and the harness checks versions 0 through 3. Runtime pools use `clinicops_app`. Setup clears inherited PostgreSQL, Goose and `DATABASE_URL` settings, and Goose runs with `-env=none`. Running API fixtures specify the environment, port, suite DSN, trusted origin and hash concurrency. Setup failures fail the suite. [Role bootstrap](../../apps/api/db/bootstrap_roles.sql) · [Migrations](../../apps/api/migrations)
 
 Cleanup is registered before Docker create. If the CLI loses the returned ID, cleanup can look up the run's unique label. Destructive operations inspect the full ID and label before acting. Removal targets the owned container and its anonymous volume. The restoration and removal paths use fresh bounded contexts. The suite helper returns its exit code after deferred cleanup, so a removal error makes the run fail.
 
@@ -87,15 +122,17 @@ The timestamp is a session-level observation. Attributing its change to this req
 
 Each observation requires `application/json` and a decoded `status` field. A refused connection or timeout cannot satisfy the outage assertion. The test registers restoration before stopping PostgreSQL and verifies the original mapping and an authenticated runtime connection during cleanup. A failed restoration marks the suite database unusable for subsequent runtime connections and outage operations.
 
+The authentication recovery test also checks `GET /auth/me` on the same child with the same issued cookie. It expects 200 before the stop, 503 during the outage and 200 after restoration. During the outage, missing, duplicate and malformed cookies still return 401 and rejected methods still return 405.
+
 Process continuity and HTTP results are directly observable. Reuse of the application pool is inferred from that continuity and the single call to `database.NewPool` in startup. Normal shutdown requires exit 0 within the 15-second SIGTERM budget. A forced kill is a distinct failure result for the production child. The ordinary shutdown test separately exercises draining an active request.
 
-## Verification record and limits
+## Verification limits
 
-At the Phase 2.3.6.8 review against checkpoint `89201b5`, ordinary and tagged vet, uncached tests, and both race runs passed. In the verbose recovery run the original child returned to healthy probes 143 ms after restart began. This is one local observation. Production recovery latency requires separate measurement. Race instrumentation covers the Go test process. The separately built API executable uses an ordinary build.
+Race and coverage instrumentation apply to the Go test process. The separately built `cmd/api` executable uses an ordinary build. Its requests provide behavioral evidence only. Race detection observes exercised paths and coverage measures statement execution. Neither establishes correctness or a production memory budget.
 
-The combined profile covered **17 of 18 statements (94.4%)** in `internal/database`. The remaining statement returns a sanitized error when `pgxpool.NewWithConfig` fails after parsing. Coverage measures execution and does not establish correct authentication, HTTP responses, or cleanup. The scenario assertions provide that evidence.
+The production-profile subprocess uses explicit synthetic Cookie headers over internal HTTP. The separate TLS handler tests use a Go client. Verify browser enforcement of Secure, SameSite and `__Host-`, Origin generation and cross-origin restrictions separately.
 
-The final Docker inventory matched the starting container IDs, states and volume names. Earlier controlled runs also verified cleanup after partial setup. The lost-create-response lookup, Docker daemon loss during removal, and a collision during database port publication were reviewed in source and remain unexercised. Neither the Go process nor its deferred cleanup can guarantee removal after runner termination or SIGKILL. Any future CI cleanup is best effort and must verify job ownership before removing resources.
+Compare container IDs, states and volumes before and after each run. Check that API children exit and temporary binaries are removed. Lost create responses, Docker daemon failure during removal and collisions during port publication remain recovery risks. Deferred cleanup cannot guarantee removal after runner termination or SIGKILL. Any CI cleanup must verify job ownership before removing resources.
 
 ## Inspecting a failed run
 

@@ -24,7 +24,9 @@ go run ./cmd/api
 | `AUTH_TRUSTED_ORIGIN` | Exact canonical browser origin without a trailing slash. Use HTTP for development and test, HTTPS for production. | `http://localhost:3000` for development and test, required in production |
 | `AUTH_HASH_CONCURRENCY` | One digit from 1 to 4 in development and test, 1 or 2 in production | 4 in development and test, 2 in production |
 
-Omit authentication variables to use defaults. Explicitly empty values fail startup. Apply the database migrations before using authentication. Send the configured `Origin` on `POST /auth/login` and `POST /auth/logout`. Login accepts a JSON object with string fields `email` and `password`. Send the session cookie on `GET /auth/me` to read the current staff ID and role.
+In development and test, omit authentication variables to use defaults. Explicitly empty values fail startup. Apply the database migrations before using authentication. Send the configured `Origin` on `POST /auth/login` and `POST /auth/logout`. Login accepts a JSON object with string fields `email` and `password`. Send the session cookie on `GET /auth/me` to read the current staff ID and role.
+
+For browser access, serve the UI and API through the same public origin. Setting `AUTH_TRUSTED_ORIGIN` checks incoming requests without enabling CORS between ports. See [Authentication architecture](docs/architecture/authentication.md) for request formats, cookies and deployment checks.
 
 Production requires public HTTPS and uses the Secure, host-only `__Host-clinicops_session` cookie even when TLS terminates upstream. Development and test use `clinicops_session`. The login IP quota uses the direct network peer, so clients behind a proxy share the quota. Verify proxy controls and full-process memory on the deployment host. The hash concurrency limit does not guarantee a memory ceiling.
 
@@ -128,7 +130,7 @@ go test -count=1 ./...
 go test -race -count=1 ./...
 ```
 
-Opt in to the integration suite on a trusted, isolated host. It requires the Docker CLI, a running Docker-compatible runtime with the local `postgres:18` image, and Goose v3.30.2 on `PATH`. The suite creates its own database. The production API subprocess listens on all interfaces during recovery testing.
+Opt in to the integration suite on a trusted, isolated host. It requires the Docker CLI, a running Docker-compatible runtime with the local `postgres:18` image, and Goose v3.30.2 on `PATH`. The suite creates its own database. The API subprocess listens on all interfaces during application and recovery tests.
 
 ```sh
 go vet -tags=integration ./...
