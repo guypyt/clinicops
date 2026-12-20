@@ -1,6 +1,8 @@
 # ClinicOps
 
-ClinicOps is a monorepo for a clinic operations application. The Go API serves health, readiness and staff authentication endpoints. See the [architecture overview](docs/architecture/overview.md) for the system design.
+ClinicOps is designed for staff at a single-branch aesthetic clinic in Thailand. The Go API serves health, readiness and staff authentication endpoints.
+
+[Business domain and MVP scope](docs/domain/business-domain.md) · [Architecture overview](docs/architecture/overview.md)
 
 ## Run the API
 

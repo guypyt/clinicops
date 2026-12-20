@@ -30,7 +30,7 @@ Every `id` is an approved `BIGINT` identity primary key. All foreign keys below 
 | 2. Data normalization | Staff email must equal `lower(btrim(email))` and patient HN must equal `upper(btrim(hn))`. Both are nonempty and unique. Names, doctor specialty and any supplied license must be trimmed and nonempty. A present license is unique. Optional text with a nonempty check accepts SQL NULL and rejects empty or space-only strings. Patient phone numbers may be shared. | Normalize identifiers and names before writing and apply the same email normalization at login. Convert optional text that is empty after trimming to SQL NULL. PostgreSQL's default `btrim` removes ordinary spaces and its checks do not rewrite input. |
 | 3. Appointment rules | A slot must have positive duration. Separate exclusions protect doctor and patient schedules. Status determines the required lifecycle timestamps. When check-in is present, completion or cancellation must occur at or after check-in. Cancellation requires a nonempty reason and other statuses require a null reason. | On booking or rescheduling, compare the requested new `starts_at` with the current instant after acquiring the relevant lock. Reject a start in the past. Existing appointments remain valid as time passes. Enforce the transition and stale-request rules below. |
 | 4. Session security | The password hash field must be nonempty. Each token digest is unique and exactly 32 bytes. Expiry must follow creation, and revocation cannot precede creation. | Login verifies Argon2id hashes and writes a SHA-256 token digest and explicit creation and expiry times. Validation checks expiry, revocation and current staff activity. |
-| 5. RBAC | The staff role check accepts only `admin` and `staff`. | Future services must enforce the [application permission matrix](#application-permission-matrix) in Go. |
+| 5. RBAC | The staff role check accepts only `admin` and `staff`. | Moving to the [target roles](../domain/business-domain.md#authorization-and-privacy) requires a forward migration and authorization in Go. |
 | 6. Audit policy | `clinicops_migrator` owns the tables. On the audit table `clinicops_app` has only SELECT and INSERT. The five permitted actions are `created`, `rescheduled`, `checked_in`, `completed` and `cancelled`. Every action requires an after-state JSON object. Creation requires SQL NULL for the prior state and all other actions require a prior-state object. | Authorize audit reads, build the approved per-action snapshots and append the event in the appointment transaction. Retain audit history throughout the synthetic-data MVP with no automatic cleanup. |
 
 The session index on `staff_id` supports staff-wide revocation. The audit timeline index orders events by `appointment_id, created_at DESC, id DESC`. Outbox defaults and idempotency uniqueness remain proposals for the notification phase. [Master tables](../../apps/api/migrations/00001_create_master_tables.sql) · [Sessions](../../apps/api/migrations/00002_create_sessions.sql) · [Appointments and audit](../../apps/api/migrations/00003_create_appointments.sql)
@@ -46,7 +46,7 @@ Require non-null patient, doctor, status and interval endpoints. Enforce `ends_a
 | Doctor | `doctor_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&` | `WHERE (status <> 'cancelled')` |
 | Patient | `patient_id WITH =, tstzrange(starts_at, ends_at, '[)') WITH &&` | `WHERE (status <> 'cancelled')` |
 
-Version 3 uses `CREATE EXTENSION IF NOT EXISTS btree_gist` for equality on `BIGINT`. Its DOWN drops the audit and appointment tables and intentionally retains the extension. Other objects in the database may use it. Reapplying UP reuses the installed extension. Touching intervals can coexist. Two non-cancelled visits that overlap for either resource must conflict even with different counterparties. Completed appointments still protect historical intervals. Cancellation releases both resources on commit. [PostgreSQL range constraints](https://www.postgresql.org/docs/18/rangetypes.html#RANGETYPES-CONSTRAINT) · [btree_gist](https://www.postgresql.org/docs/18/btree-gist.html)
+Version 3 uses `CREATE EXTENSION IF NOT EXISTS btree_gist` for equality on `BIGINT`. Its DOWN drops the audit and appointment tables and intentionally retains the extension. Other objects in the database may use it. Reapplying UP reuses the installed extension. Touching intervals can coexist. Two non-cancelled appointments that overlap for either resource must conflict even with different counterparties. Completed appointments still protect historical intervals. Cancellation releases both resources on commit. [PostgreSQL range constraints](https://www.postgresql.org/docs/18/rangetypes.html#RANGETYPES-CONSTRAINT) · [btree_gist](https://www.postgresql.org/docs/18/btree-gist.html)
 
 Use B-tree indexes on `appointments(starts_at)` for the clinic schedule, `appointments(doctor_id, starts_at)` for a doctor's schedule, and `appointments(patient_id, starts_at)` for a patient's timeline. Reuse the indexes backing primary keys, uniqueness and exclusions. Add the future outbox B-tree on `next_retry_at WHERE status = 'pending'` with its migration.
 
@@ -70,20 +70,7 @@ Use B-tree indexes on `appointments(starts_at)` for the clinic schedule, `appoin
 
 ## Authentication, audit and notifications
 
-### Application permission matrix
-
-| Operation | `admin` | `staff` |
-| --- | --- | --- |
-| Log in and log out | Allow | Allow |
-| View doctors | Allow | Allow |
-| View, create and update patients | Allow | Allow |
-| View, create, reschedule, cancel, check in and complete appointments | Allow | Allow |
-| Manage and deactivate doctors | Allow | Deny |
-| Manage staff accounts | Allow | Deny |
-| View appointment audit logs | Allow | Deny |
-| Update or delete appointment audit logs | Deny | Deny |
-
-The matrix defines the intended application permissions. The API authenticates staff and reports their role. Business authorization is deferred. PostgreSQL enforces database privileges for the connection role. Both application roles use the API login `clinicops_app`, whose audit privileges are SELECT and INSERT. Go must therefore restrict audit reads to admins. The separate `clinicops_migrator` login owns the tables and runs migrations.
+**Application permissions.** The API authenticates staff and reports their current role. Business authorization and the detailed permission matrix remain future work. PostgreSQL checks privileges for the shared `clinicops_app` login, so the Go API must restrict appointment audit reads to authorized administrators.
 
 **Authentication.** `staff.password_hash` holds the encoded password hash. `sessions.token_hash` holds the binary digest. The API joins the two tables by staff ID when validating a session and leaves the optional IP and user agent fields unset at issuance. See [Authentication architecture](authentication.md) for credential formats, cookie policies and HTTP behavior.
 
@@ -101,7 +88,7 @@ The architecture reviewer checked the design against ADR-001 and traced the tran
 
 | Severity | Evidence and impact | Recommended action |
 | --- | --- | --- |
-| High | Both booking and deactivation inspect doctor state. A booking can slip between an unlocked check for unresolved visits and the deactivation write. | Use the shared doctor lock and query after acquiring it. Test each command acquiring the lock first on PostgreSQL 18. |
+| High | Both booking and deactivation inspect doctor state. A booking can slip between an unlocked check for unresolved appointments and the deactivation write. | Use the shared doctor lock and query after acquiring it. Test each command acquiring the lock first on PostgreSQL 18. |
 | High | The session predicate checks current staff activity. After reactivation an unexpired, unrevoked token issued before disablement would work again. | Serialize issuance and deactivation on the staff row, revoke all outstanding sessions atomically and require fresh login after reactivation. Exercise both lock orders. |
 | High | Atomicity and append-only privileges protect different things. An audit insert can fail after the appointment write, and an owner connection can bypass runtime restrictions. | Verify rollback of the appointment on audit failure and test effective privileges using the actual non-owner role. Withhold runtime `TRUNCATE` as well as `DELETE` on historical tables. |
 | Medium | Two reschedules can both observe `booked`. A row lock alone still allows the second writer to overwrite the first writer's slot. | Compare both expected endpoints under lock. Return HTTP 409 for a mismatch and verify the documented ABA limit. |
@@ -114,7 +101,7 @@ The migration suite checks schema, database constraints, runtime privileges, con
 
 | Exercise | Observable result |
 | --- | --- |
-| Book partially overlapping, identical and adjacent slots. Vary only the doctor or only the patient, then vary both. Try a zero-length and a reversed interval. | An overlap on either resource fails, including an overlap with a completed visit. Adjacent visits and unrelated resources succeed. Invalid intervals fail. Two concurrent conflicting bookings leave at most one committed appointment and its corresponding event. |
+| Book partially overlapping, identical and adjacent slots. Vary only the doctor or only the patient, then vary both. Try a zero-length and a reversed interval. | An overlap on either resource fails, including an overlap with a completed appointment. Adjacent appointments and unrelated resources succeed. Invalid intervals fail. Two concurrent conflicting bookings leave at most one committed appointment and its corresponding event. |
 | Cancel a booking while another transaction tries to reuse its slot. Exercise commit and rollback. | Commit releases both the doctor's and the patient's slot. Rollback retains the original appointment, both exclusions and the original audit history. |
 | Check past and future booked and checked-in appointments, then a doctor with only terminal appointments. Race booking against deactivation with each side acquiring the doctor lock first. | Either unresolved status blocks deactivation regardless of date. Terminal appointments alone allow it. Booking first leaves a booking and event and prevents deactivation. Deactivation first leaves the doctor inactive and creates neither a booking nor an event. |
 | Exercise every allowed transition and reject other transitions, terminal edits, unknown statuses and impossible timestamp shapes. Race check-in against cancellation. | Each success records the real before/after state. Outcomes follow a legal serial order, including check-in followed by cancellation. Rejections leave the row and event count intact. |

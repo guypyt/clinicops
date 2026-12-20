@@ -1,6 +1,6 @@
 # ClinicOps architecture
 
-ClinicOps uses a monorepo. The Go backend is a modular monolith with one API process. [ADR-001 — ClinicOps MVP architecture](../adr/001-architecture-selection.md)
+ClinicOps uses a monorepo. The Go backend is a modular monolith with one API process. The [business domain](../domain/business-domain.md) defines the clinic workflows, terminology and MVP scope. [ADR-001 — ClinicOps MVP architecture](../adr/001-architecture-selection.md)
 
 ## Implemented foundation
 
@@ -28,7 +28,7 @@ Wire dependencies with constructors and use small, consumer-owned interfaces whe
 
 ## Deferred work
 
-- Staff Management, RBAC, patient and doctor management, appointment scheduling and notification delivery remain future work. Notifications will use a transactional outbox when delivery is implemented.
+- Staff Management, RBAC, patient and doctor management, the minimal Service Catalog, appointment scheduling and CRM Lite remain future work. Notification delivery will use a transactional outbox when implemented.
 - Future workflows must keep related writes atomic. See [staff deactivation and session revocation](authentication.md#future-staff-management-contract) and [appointment changes and audit events](database-design.md#state-changes-and-transaction-boundaries).
 - Add the Next.js frontend under `apps/web` with the first frontend feature. Use TypeScript and Redux Toolkit.
 
